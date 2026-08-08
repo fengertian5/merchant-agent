@@ -181,7 +181,7 @@ def run_selector(category, budget, audience, request: gr.Request):
         logger.error(f"selector 异常: {e}", exc_info=True)
         return f"❌ 处理出错: {e}", None
 
-def run_lister(name, category, features, price, cost, request: gr.Request):
+def run_lister(name, category, features, price, cost, platforms, request: gr.Request):
     ok, err = _check_llm()
     if not ok:
         return err
@@ -191,9 +191,12 @@ def run_lister(name, category, features, price, cost, request: gr.Request):
     session_id = f"list_{username}_{uuid.uuid4().hex[:6]}"
     try:
         info = {"name": name, "category": category, "features": features, "target_price": price, "cost": cost}
-        result = _get_orch().run_agent("lister", info, session_id=session_id)
+        result = _get_orch().run_agent("lister", info, session_id=session_id, platforms=platforms)
         content = result.get("listing_content", "生成失败")
         saved = result.get("saved_to", "")
+        used = result.get("platforms", [])
+        if used:
+            content = f"🎯 目标平台：{ '、'.join(used) }\n\n---\n\n{content}"
         if saved:
             content += f"\n\n---\n📁 已保存到: `{saved}`"
         return content
@@ -330,10 +333,14 @@ def parse_csv(file):
             feat = row.get("卖点", "") or row.get("features", "") or ""
             price = row.get("售价", "") or row.get("price", "") or ""
             cost = row.get("成本", "") or row.get("cost", "") or ""
+            platform = row.get("平台", "") or row.get("platform", "") or row.get("platforms", "") or ""
             if name:
-                products.append({"name": name, "category": cat, "features": feat, "target_price": price, "cost": cost})
+                item = {"name": name, "category": cat, "features": feat, "target_price": price, "cost": cost}
+                if platform:
+                    item["platforms"] = platform
+                products.append(item)
         if not products:
-            return None, "CSV 未找到有效数据。需要列：名称,品类,卖点,售价,成本"
+            return None, "CSV 未找到有效数据。需要列：名称,品类,卖点,售价,成本（可选：平台）"
         return products, f"成功解析 {len(products)} 个商品"
     except Exception as e:
         return None, f"解析失败: {e}"
@@ -355,16 +362,18 @@ def run_batch_listing(file):
 
     for i, product in enumerate(products, 1):
         name = product.get("name", f"商品{i}")
-        yield f"⏳ ({i}/{total}) {name} 生成中...\n", all_results
+        pf = product.get("platforms", "")
+        pf_tag = f" [{pf}]" if pf else ""
+        yield f"⏳ ({i}/{total}) {name}{pf_tag} 生成中...\n", all_results
         try:
             result = _get_orch().run_agent("lister", product)
             item = {"index": i, "name": name, "content": result.get("listing_content", "生成失败")}
             all_results.append(item)
-            output += f"---\n### ✅ {i}. {name}\n{item['content']}\n\n"
+            output += f"---\n### ✅ {i}. {name}{pf_tag}\n{item['content']}\n\n"
             yield output, all_results
         except Exception as e:
             all_results.append({"index": i, "name": name, "content": f"❌ 失败: {e}"})
-            output += f"---\n### ❌ {i}. {name}\n失败: {e}\n\n"
+            output += f"---\n### ❌ {i}. {name}{pf_tag}\n失败: {e}\n\n"
             yield output, all_results
 
     output += "---\n✅ 全部完成"
@@ -580,10 +589,15 @@ def build_app():
                         feat_in = gr.Textbox(label="核心卖点（逗号分隔）", placeholder="如: 24小时保温,316不锈钢")
                         price_in = gr.Textbox(label="目标售价", placeholder="如: 89")
                         cost_in = gr.Textbox(label="成本价", placeholder="如: 35")
+                        platforms_in = gr.CheckboxGroup(
+                            choices=["淘宝", "拼多多", "抖音", "小红书"],
+                            value=["淘宝", "拼多多", "抖音", "小红书"],
+                            label="目标平台（不选则全部）",
+                        )
                         btn_lister = gr.Button("生成素材", variant="primary")
                     with gr.Column():
                         lister_out = gr.Markdown(label="上架素材")
-                btn_lister.click(run_lister, [name_in, cat_in, feat_in, price_in, cost_in], lister_out)
+                btn_lister.click(run_lister, [name_in, cat_in, feat_in, price_in, cost_in, platforms_in], lister_out)
 
             with gr.TabItem("📦 批量上架"):
                 with gr.Row():
